@@ -1,12 +1,12 @@
 [package]
 name = "coalescer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Generate and maintain feature-gated bundle crates from [package.metadata.coalescer] declarations across a Cargo workspace"
+description = "Coalesce workspace crates into a single self-contained, feature-gated bundle crate"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-repository = "https://github.com/seemueller-io/coalescer"
+repository = "https://github.com/geoffsee/coalescer"
 documentation = "https://docs.rs/coalescer"
 keywords = ["cargo", "workspace", "bundle", "features", "codegen"]
 categories = ["development-tools::cargo-plugins", "development-tools::build-utils"]

@@ -5,11 +5,6 @@ version = 4
 [[package]]
 name = "bundle"
 version = "0.1.0"
-dependencies = [
- "greeter",
- "math-ops",
- "text-utils",
-]
 
 [[package]]
 name = "greeter"

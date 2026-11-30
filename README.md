@@ -1,42 +1,44 @@
 # coalescer
 
-Generate and maintain a feature-gated bundle (facade) crate from `[package.metadata.coalescer]` declarations across a Cargo workspace.
+Coalesce multiple Cargo workspace crates into a single self-contained, feature-gated bundle crate that you can publish on its own.
 
-## Overview
+## Why
 
-In multi-crate Rust workspaces (such as `oci-lib`), consumers often want a single dependency with opt-in Cargo features instead of adding every sub-crate individually:
+In multi-crate Rust workspaces, consumers often want one dependency with opt-in Cargo features instead of wiring every sub-crate themselves:
 
 ```toml
 [dependencies]
-oci-lib = { version = "0.1.15", features = ["builder", "runner"] }
+my-lib = { version = "0.1", features = ["builder", "runner"] }
 ```
 
-`coalescer` discovers workspace crates that declare `[package.metadata.coalescer]`, finds the target bundle crate (`bundle = true`), and generates or verifies its feature-gated `Cargo.toml` dependencies/features and `src/lib.rs` re-exports.
+`coalescer` discovers crates that declare `[package.metadata.coalescer]`, finds the bundle target (`bundle = true`), then:
+
+1. **Inlines** each member crate's library sources into `<bundle>/src/<module>/`
+2. **Merges** external dependencies as optional Cargo deps on the bundle
+3. **Turns** internal workspace deps into feature dependencies (no path deps left behind)
+4. **Generates** feature-gated `src/lib.rs` modules and an `enabled_features()` helper
+
+The result is a publishable facade crate with no path dependencies on sibling workspace members.
 
 ## Configuration
 
 ### Member crates
 
-Add a `[package.metadata.coalescer]` table to each library crate you want exposed through the bundle:
-
 ```toml
 [package.metadata.coalescer]
-feature = "builder"            # Optional: defaults to package name
-module = "builder"             # Optional: defaults to package name with '-' -> '_'
-description = "OCI builder"    # Optional
-default = false                # Optional: include in bundle's default features
+feature = "builder"          # Optional: defaults to package name
+module = "builder"           # Optional: defaults to package name with '-' -> '_'
+description = "OCI builder"  # Optional
+default = false              # Optional: include in the bundle's default features
 ```
 
-Crates without `[package.metadata.coalescer]` (such as `xtask` or internal binaries) are skipped automatically.
+Crates without `[package.metadata.coalescer]` (for example `xtask` or internal binaries) are skipped.
 
 ### Bundle crate
-
-Mark the target bundle crate with `bundle = true`:
 
 ```toml
 [package.metadata.coalescer]
 bundle = true
-include_version = true         # Optional: include `version = "..."` on path deps for crates.io publishing
 ```
 
 ## Usage
@@ -46,24 +48,33 @@ include_version = true         # Optional: include `version = "..."` on path dep
 ```bash
 cargo install coalescer
 
-# Sync the bundle crate in the current workspace
+# Coalesce the bundle crate in the current workspace
 cargo coalescer --workspace .
 
 # Check for drift in CI (exits non-zero if files would change)
 cargo coalescer --workspace . --check
 ```
 
-### Library (e.g. from `xtask`)
+### Library (for example from `xtask`)
 
 ```rust
 use std::path::Path;
 
 fn main() -> anyhow::Result<()> {
     let plan = coalescer::discover_workspace(Path::new("."))?;
-    let report = coalescer::sync_bundle(&plan, false)?;
+    let report = coalescer::coalesce_bundle(&plan, false)?;
     println!("Updated {} file(s)", report.changed_files.len());
     Ok(())
 }
+```
+
+## Example
+
+See the [`example/`](example/) workspace. It has three member crates (`greeter`, `math-ops`, `text-utils`) and a `bundle` crate that coalescer keeps in sync:
+
+```bash
+cargo run -- --workspace example
+cargo run -- --workspace example --check
 ```
 
 ## License

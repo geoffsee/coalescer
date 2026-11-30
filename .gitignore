@@ -1,2 +1,28 @@
-target
-.env.secret
+# Cargo
+/target/
+**/target/
+Cargo.toml.orig
+
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets and local env
+.env
+.env.*
+!.env.example
+*.secret
+*.pem
+*.key
+
+# Misc
+*.bak
+*.orig
+*.log

@@ -1,7 +1,8 @@
-//! Integration tests for `coalescer` against the `example/` workspace and temp workspaces.
+//! Integration tests for `coalescer` full source + dependency coalescing.
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 #[test]
 fn discovers_example_workspace() {
@@ -9,70 +10,84 @@ fn discovers_example_workspace() {
     let plan = coalescer::discover_workspace(&example_root).expect("should discover example");
 
     assert_eq!(plan.bundle.package_name, "bundle");
-    assert!(!plan.bundle.include_version);
-
     let features: Vec<&str> = plan.members.iter().map(|m| m.feature.as_str()).collect();
     assert_eq!(features, vec!["greeter", "math-ops", "text-utils"]);
-
-    let sections = coalescer::render_bundle_sections(&plan).expect("should render sections");
-    assert!(sections.contains("greeter = [\"dep:greeter\"]"));
-    assert!(sections.contains("math-ops = [\"dep:math-ops\"]"));
-    assert!(sections.contains("text-utils = [\"dep:text-utils\"]"));
-    assert!(sections.contains("greeter = { path = \"../greeter\", optional = true }"));
 }
 
 #[test]
-fn include_version_renders_publishable_dependencies() {
-    let example_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("example");
-    let mut plan = coalescer::discover_workspace(&example_root).expect("should discover example");
-    plan.bundle.include_version = true;
-
-    let sections = coalescer::render_bundle_sections(&plan).expect("should render with versions");
-    assert!(
-        sections
-            .contains("greeter = { path = \"../greeter\", version = \"0.1.0\", optional = true }")
-    );
-    assert!(
-        sections.contains(
-            "math-ops = { path = \"../math-ops\", version = \"0.1.0\", optional = true }"
-        )
-    );
-}
-
-#[test]
-fn sync_and_check_roundtrip_in_temp_workspace() {
+fn coalesces_internal_and_external_deps_into_self_contained_bundle() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
 
     fs::write(
         root.join("Cargo.toml"),
         r#"[workspace]
-members = ["crates/alpha", "crates/facade"]
+members = ["crates/core-util", "crates/worker", "crates/facade"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 "#,
     )
     .unwrap();
 
-    fs::create_dir_all(root.join("crates/alpha/src")).unwrap();
+    // Member 1: core-util (no external deps)
+    fs::create_dir_all(root.join("crates/core-util/src")).unwrap();
     fs::write(
-        root.join("crates/alpha/Cargo.toml"),
+        root.join("crates/core-util/Cargo.toml"),
         r#"[package]
-name = "alpha-crate"
+name = "core-util"
 version.workspace = true
 edition.workspace = true
 
 [package.metadata.coalescer]
-feature = "alpha"
-module = "alpha"
-default = true
+feature = "util"
+module = "util"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/core-util/src/lib.rs"),
+        r#"//! Shared utility.
+/// Returns a constant tag.
+pub fn tag() -> &'static str {
+    "core"
+}
 "#,
     )
     .unwrap();
 
+    // Member 2: worker (depends on internal core-util)
+    fs::create_dir_all(root.join("crates/worker/src")).unwrap();
+    fs::write(
+        root.join("crates/worker/Cargo.toml"),
+        r#"[package]
+name = "worker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+core-util = { path = "../core-util" }
+
+[package.metadata.coalescer]
+feature = "worker"
+module = "worker"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/worker/src/lib.rs"),
+        r#"//! Worker using core_util.
+/// Formats a worker label.
+pub fn label() -> String {
+    format!("worker:{}", core_util::tag())
+}
+"#,
+    )
+    .unwrap();
+
+    // Bundle crate: facade
     fs::create_dir_all(root.join("crates/facade/src")).unwrap();
     fs::write(
         root.join("crates/facade/Cargo.toml"),
@@ -83,29 +98,34 @@ edition.workspace = true
 
 [package.metadata.coalescer]
 bundle = true
-include_version = true
 "#,
     )
     .unwrap();
 
     let plan = coalescer::discover_workspace(root).expect("discover temp workspace");
-    assert_eq!(plan.bundle.package_name, "facade");
-    assert!(plan.bundle.include_version);
-    assert_eq!(plan.members.len(), 1);
-    assert_eq!(plan.members[0].version.as_deref(), Some("0.2.0"));
 
-    // Check mode detects missing lib.rs without writing it
-    let check_before = coalescer::sync_bundle_lib(&plan, true).unwrap();
-    assert_eq!(check_before.changed_files.len(), 1);
-    assert!(!root.join("crates/facade/src/lib.rs").exists());
+    // Check mode detects changes without writing
+    let check_before = coalescer::coalesce_bundle(&plan, true).unwrap();
+    assert!(!check_before.changed_files.is_empty());
 
-    // Write mode creates lib.rs with aliased `pub use alpha_crate as alpha;`
-    let write_report = coalescer::sync_bundle_lib(&plan, false).unwrap();
-    assert_eq!(write_report.changed_files.len(), 1);
-    let generated = fs::read_to_string(root.join("crates/facade/src/lib.rs")).unwrap();
-    assert!(generated.contains("pub use alpha_crate as alpha;"));
+    // Coalesce writes Cargo.toml, src/lib.rs, src/util/mod.rs, src/worker/mod.rs
+    let write_report = coalescer::coalesce_bundle(&plan, false).unwrap();
+    assert_eq!(write_report.changed_files.len(), 4);
 
-    // Subsequent check mode reports 0 changes
-    let check_after = coalescer::sync_bundle_lib(&plan, true).unwrap();
+    // Check mode is now clean
+    let check_after = coalescer::coalesce_bundle(&plan, true).unwrap();
     assert!(check_after.changed_files.is_empty());
+
+    // Verify zero path dependencies in facade/Cargo.toml and worker feature activates util
+    let facade_toml = fs::read_to_string(root.join("crates/facade/Cargo.toml")).unwrap();
+    assert!(!facade_toml.contains("path ="));
+    assert!(facade_toml.contains("worker = [\"util\"]"));
+
+    // Verify rewritten worker source compiles and passes `cargo check --all-features`
+    let status = Command::new("cargo")
+        .args(["check", "-p", "facade", "--all-features"])
+        .current_dir(root)
+        .status()
+        .expect("run cargo check");
+    assert!(status.success(), "coalesced facade crate failed to compile");
 }
