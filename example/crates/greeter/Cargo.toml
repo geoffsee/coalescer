@@ -1,0 +1,18 @@
+[package]
+name = "greeter"
+description = "Greeting and salutation formatting utilities"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# Coalescer metadata: declares how this crate is exposed in the bundle crate
+[package.metadata.coalescer]
+feature = "greeter"
+module = "greeter"
+description = "Greeting and salutation formatting utilities"

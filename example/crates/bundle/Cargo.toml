@@ -1,0 +1,26 @@
+[package]
+name = "bundle"
+description = "Feature-gated bundle crate re-exporting workspace crates selectively"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+all = ["greeter", "math-ops", "text-utils"]
+greeter = ["dep:greeter"]
+math-ops = ["dep:math-ops"]
+text-utils = ["dep:text-utils"]
+
+[dependencies]
+greeter = { path = "../greeter", optional = true }
+math-ops = { path = "../math-ops", optional = true }
+text-utils = { path = "../text-utils", optional = true }
+
+# Coalescer metadata: marks this crate as the generated/managed bundle target
+[package.metadata.coalescer]
+bundle = true

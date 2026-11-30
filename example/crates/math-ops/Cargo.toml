@@ -1,0 +1,18 @@
+[package]
+name = "math-ops"
+description = "Basic arithmetic and number utilities"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# Coalescer metadata: declares how this crate is exposed in the bundle crate
+[package.metadata.coalescer]
+feature = "math-ops"
+module = "math_ops"
+description = "Basic arithmetic and number utilities"
