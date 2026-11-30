@@ -1,0 +1,165 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coalescer-release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify release tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tag matches Cargo.toml and points to main history
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF" != "refs/tags/v$version" ]]; then
+            echo "::error::Select the tag v$version to release this commit."
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Test the release
+        run: cargo test --locked --all-features
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
+          rustup default stable
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-release-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the release binary
+        run: cargo build --locked --release --bin cargo-coalescer --target ${{ matrix.target }}
+
+      - name: Archive the binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd "target/$TARGET/release" && 7z a "../../../cargo-coalescer-$TARGET.zip" cargo-coalescer.exe)
+          else
+            tar -czf "cargo-coalescer-$TARGET.tar.gz" -C "target/$TARGET/release" cargo-coalescer
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-coalescer-${{ matrix.target }}
+          path: |
+            cargo-coalescer-*.tar.gz
+            cargo-coalescer-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish to crates.io
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check whether the version is already published
+        id: registry
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          published=$(curl -fsSL --retry 3 https://index.crates.io/co/al/coalescer |
+            jq -s --arg version "$version" 'any(.[]; .vers == $version)')
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust
+        if: steps.registry.outputs.published == 'false'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Authenticate with crates.io
+        if: steps.registry.outputs.published == 'false'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish the crate
+        if: steps.registry.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+  github-release:
+    name: Create GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cargo-coalescer-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Publish release notes and binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            flags=(--verify-tag --generate-notes)
+            if [[ "${tag%%+*}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$tag" artifacts/* "${flags[@]}" --repo "$GITHUB_REPOSITORY"
+          fi

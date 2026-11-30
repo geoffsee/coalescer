@@ -1,0 +1,58 @@
+name: Auto Tag
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  tag:
+    name: Tag a new crate version
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: coalescer-autotag
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag and dispatch release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$main" ]]; then
+            exit 0
+          fi
+
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          # Check the sparse index so installing the workflow does not retag an existing release.
+          published=$(curl -fsSL --retry 3 https://index.crates.io/co/al/coalescer |
+            jq -s --arg version "$version" 'any(.[]; .vers == $version)')
+          if [[ "$published" == true ]]; then
+            exit 0
+          fi
+
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            git merge-base --is-ancestor "$tag" "$head"
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$tag" -f "sha=$head"
+          fi
+
+          # Tag pushes made with GITHUB_TOKEN do not trigger workflows.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock', 'example/Cargo.lock') }}
+
+      - name: Test coalescer
+        run: cargo test --locked --all-features
+
+      - name: Test the example workspace
+        run: cargo test --locked --manifest-path example/Cargo.toml --workspace --all-features
+
+      - name: Build documentation
+        run: cargo doc --locked --no-deps
+
+      - name: Verify the crate package
+        run: cargo package --locked
